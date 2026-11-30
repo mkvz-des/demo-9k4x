@@ -5,20 +5,27 @@
 (function(){
   var f = document.querySelector('form'), i = f.querySelector('input'), b = f.querySelector('button'), p = f.querySelector('p'), data = fetch('data.bin', { cache: 'no-cache' }).then(function(r){ if (!r.ok) throw 0; return r.arrayBuffer(); });
   data.catch(function(){});
-  function hex(u){ return Array.prototype.map.call(u, function(x){ return ('0' + x.toString(16)).slice(-2); }).join(''); }
-  function un(h){ return new Uint8Array(h.match(/../g).map(function(x){ return parseInt(x, 16); })); }
-  async function openWith(raw, d){
-    var k = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']), o = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: d.slice(16, 28) }, k, d.slice(28))));
+  /* ключ (не пароль) лежить у браузері 24 години; витягти його звідти скриптом не можна */
+  var DAY = 864e5;
+  function db(){ return new Promise(function(ok, no){ var r = indexedDB.open('gate', 1); r.onupgradeneeded = function(){ r.result.createObjectStore('k'); }; r.onsuccess = function(){ ok(r.result); }; r.onerror = no; }); }
+  function st(mode, fn){ return db().then(function(d){ return new Promise(function(ok, no){ var r = fn(d.transaction('k', mode).objectStore('k')); r.onsuccess = function(){ ok(r.result); d.close(); }; r.onerror = function(){ no(r.error); d.close(); }; }); }); }
+  function forget(){ return st('readwrite', function(o){ return o.delete('v'); }).catch(function(){}); }
+  async function dec(k, d){ return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: d.slice(16, 28) }, k, d.slice(28)))); }
+  function show(o){
     var m = {}; Object.keys(o.imgs).forEach(function(n){ m[n] = URL.createObjectURL(new Blob([Uint8Array.from(atob(o.imgs[n]), function(c){ return c.charCodeAt(0); })], { type: 'image/jpeg' })); });
     document.open(); window.PW_IMG = m; document.write(o.html); document.close();
   }
-  async function go(pw, keep){
-    var d = await data, raw = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new Uint8Array(d.slice(0, 16)), iterations: 600000, hash: 'SHA-256' }, await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']), 256));
-    await openWith(raw, d); try { sessionStorage.setItem('gk', hex(new Uint8Array(d.slice(0, 16))) + hex(raw)); } catch (x) {}
+  async function go(pw){
+    var d = await data, k = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: new Uint8Array(d.slice(0, 16)), iterations: 600000, hash: 'SHA-256' }, await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['decrypt']), o = await dec(k, d);
+    await st('readwrite', function(s){ return s.put({ k: k, exp: Date.now() + DAY }, 'v'); }).catch(function(){}); show(o);
   }
   f.addEventListener('submit', function(e){ e.preventDefault(); if (!i.value) return; b.disabled = true; b.textContent = 'Перевіряємо…'; p.textContent = '';
     go(i.value.trim()).catch(function(x){ b.disabled = false; b.textContent = 'Увійти'; p.textContent = x && x.name === 'OperationError' ? 'Неправильний пароль.' : 'Не вдалося завантажити. Спробуйте ще раз.'; i.select(); }); });
-  try { var s = sessionStorage.getItem('gk'); if (s) data.then(function(d){ if (s.slice(0, 32) === hex(new Uint8Array(d.slice(0, 16)))) return openWith(un(s.slice(32)), d); }).catch(function(){}); } catch (x) {}
-  i.focus();
+  function ask(){ f.style.visibility = ''; i.focus(); }
+  f.style.visibility = 'hidden'; try { sessionStorage.removeItem('gk'); } catch (x) {}
+  st('readonly', function(o){ return o.get('v'); }).then(function(v){
+    if (!v) return ask(); var left = v.exp - Date.now(); if (left <= 0 || left > DAY) return forget().then(ask);
+    return data.then(function(d){ return dec(v.k, d).then(show, function(){ return forget().then(ask); }); }, ask);
+  }).catch(ask);
 })();
 </script></body></html>
